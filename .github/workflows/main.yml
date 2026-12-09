@@ -3,30 +3,64 @@ name: auto-commit
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/2 * * * *"
+    # GitHub's minimum reliable interval is 5 minutes; "*/2" gets delayed or skipped.
+    - cron: "*/5 * * * *"
 
 permissions:
   contents: write
 
+# Never let two runs overlap and fight over the same push.
+concurrency:
+  group: auto-commit
+  cancel-in-progress: false
+
+env:
+  TARGET_FILE: auto-file.txt
+  MAX_LINES: 500
+  GIT_USER_NAME: Ankit
+  GIT_USER_EMAIL: ankitkumar823089@gmail.com
+
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 1
 
       - name: Update file
-        run: echo "$(date)" >> auto-file.txt
-
-      - name: Commit and Push
         run: |
-          git config --global user.name "Ankit"
-          git config --global user.email "ankitkumar823089@gmail.com"
-          git add auto-file.txt
-          git commit -m "auto commit" || exit 0
-          git push origin main
+          date -u +"%Y-%m-%dT%H:%M:%SZ" >> "$TARGET_FILE"
+          # Keep the file from growing forever.
+          tail -n "$MAX_LINES" "$TARGET_FILE" > "$TARGET_FILE.tmp"
+          mv "$TARGET_FILE.tmp" "$TARGET_FILE"
+
+      - name: Commit and push
+        run: |
+          git config user.name  "Ankit"
+          git config user.email "ankitkumar823089@gmail.com"
+
+          git add "$TARGET_FILE"
+
+          # Exit cleanly only when there is nothing to commit,
+          # instead of hiding real errors with `|| exit 0`.
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: auto commit $(date -u +'%Y-%m-%d %H:%M UTC')"
+
+          # Rebase on top of any new remote commits, retry on a race.
+          for attempt in 1 2 3; do
+            git pull --rebase origin main && git push origin main && exit 0
+            echo "Push failed (attempt $attempt), retrying..."
+            sleep $((attempt * 3))
+          done
+
+          echo "Push failed after 3 attempts."
+          exit 1
